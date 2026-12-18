@@ -1422,6 +1422,16 @@ static ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callba
 #endif
 }
 
+// Raw SDL axis -> [-1, 1] with a deadzone. Local because the public
+// N64ModernRuntime does not provide ultramodern::input::apply_stick_deadzone.
+static float stick_with_deadzone(int32_t value, int32_t deadzone) {
+    const int32_t magnitude = value < 0 ? -value : value;
+    if (magnitude <= deadzone) return 0.0f;
+    float out = static_cast<float>(magnitude - deadzone) / static_cast<float>(32767 - deadzone);
+    if (out > 1.0f) out = 1.0f;
+    return value < 0 ? -out : out;
+}
+
 // TAB-hold turbo state. While TAB is pressed, g_fast_forward is forced
 // ON regardless of the env-var-driven persistent default. On release,
 // the persistent state is restored. Lets the user run at real-time
@@ -1678,8 +1688,8 @@ static bool get_n64_input(int controller_num, uint16_t* buttons_out, float* x_ou
     // 80.0f, which wrapped the shim's (int8_t)(127 * x) cast and inverted the
     // axis — masked only because Stadium menus drive on the D-pad).
     constexpr int32_t LSTICK_DEADZONE = 8000;
-    *x_out =  ultramodern::input::apply_stick_deadzone(lx, LSTICK_DEADZONE);
-    *y_out = -ultramodern::input::apply_stick_deadzone(ly, LSTICK_DEADZONE);
+    *x_out =  stick_with_deadzone(lx, LSTICK_DEADZONE);
+    *y_out = -stick_with_deadzone(ly, LSTICK_DEADZONE);
 
     // Apply TCP override: OR buttons in, replace stick if non-zero.
     // claim_input arms the override flag (so osContInit reports
@@ -2056,7 +2066,11 @@ int main(int argc, char** argv) {
     // then tears that window (and, via SDL_Quit inside recomp-ui, the whole SDL
     // instance) down. Unless PSR_AUTOBOOT bypasses it, we show the launcher,
     // persist launcher.cfg, and pick up the chosen ROM + per-port input config.
+#ifdef PSR_RENDERER_GDI
+    const bool autoboot = true;  // the launcher needs OpenGL
+#else
     const bool autoboot = std::getenv("PSR_AUTOBOOT") != nullptr;
+#endif
     if (!autoboot) {
         // The ROM the launcher should display (rom.cfg -> legacy baserom.z64).
         std::filesystem::path initial_rom;

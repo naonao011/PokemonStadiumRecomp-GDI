@@ -64,11 +64,18 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/baserom.z64")
     endif()
 endif()
 
-# ---- RT64 (graphics renderer) ----------------------------------------------
-set(RT64_STATIC TRUE)
-set(RT64_SDL_WINDOW_VULKAN TRUE)
-add_compile_definitions(HLSL_CPU)
-add_subdirectory(${CMAKE_SOURCE_DIR}/lib/rt64 ${CMAKE_BINARY_DIR}/rt64)
+# ---- Renderer selection -----------------------------------------------------
+# ON  = CPU rendering presented with GDI StretchDIBits (no GPU API needed).
+# OFF = the original RT64 (D3D12 / Vulkan) renderer and OpenGL launcher.
+option(PSR_RENDERER_GDI "Use the GDI software renderer instead of RT64" ON)
+
+if (NOT PSR_RENDERER_GDI)
+    # ---- RT64 (graphics renderer) ----------------------------------------------
+    set(RT64_STATIC TRUE)
+    set(RT64_SDL_WINDOW_VULKAN TRUE)
+    add_compile_definitions(HLSL_CPU)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/lib/rt64 ${CMAKE_BINARY_DIR}/rt64)
+endif()
 
 # ---- UI framework: shared recomp-ui pre-boot ImGui launcher -----------------
 # The launcher is wired into the runner target below via
@@ -81,7 +88,9 @@ set(N64MODERN_RUNTIME_ROOT "${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime" CACHE PATH
     "Path to the N64ModernRuntime checkout used by this game")
 add_subdirectory(${N64MODERN_RUNTIME_ROOT} ${CMAKE_BINARY_DIR}/lib/N64ModernRuntime)
 
-target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/rt64/src)
+if (NOT PSR_RENDERER_GDI)
+    target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/rt64/src)
+endif()
 
 # ---- ares-bridge (oracle for divergence diff against Ares) -----------------
 # The ares-bridge subdir is added transitively by librecomp's
@@ -142,7 +151,6 @@ endif()
 add_executable(PokemonStadiumRecomp
     src/main/main.cpp
     src/main/post_mortem.cpp
-    src/main/rt64_render_context.cpp
     src/main/debug_server.cpp
     src/main/ares_worker.cpp
     src/main/register_overlays.cpp
@@ -167,8 +175,19 @@ add_executable(PokemonStadiumRecomp
     # ---- Pre-boot launcher host glue ---------------------------------------
     # Wraps the shared recomp-ui C ABI (recomp_launcher_run_window); the launcher
     # itself is added to this target by recomp_target_launcher_ui() below.
-    src/main/recompui_launcher.cpp
+    # (renderer and launcher sources are added below, per PSR_RENDERER_GDI)
 )
+if (PSR_RENDERER_GDI)
+    target_sources(PokemonStadiumRecomp PRIVATE
+        src/main/gdi_render_context.cpp
+        src/main/gdi_stubs.cpp
+        src/main/soft/soft_rdp.cpp)
+    target_compile_definitions(PokemonStadiumRecomp PRIVATE PSR_RENDERER_GDI=1 SDL_MAIN_HANDLED)
+else()
+    target_sources(PokemonStadiumRecomp PRIVATE
+        src/main/rt64_render_context.cpp
+        src/main/recompui_launcher.cpp)
+endif()
 
 target_include_directories(PokemonStadiumRecomp PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -178,14 +197,19 @@ target_include_directories(PokemonStadiumRecomp PRIVATE
     ${N64MODERN_RUNTIME_ROOT}/N64Recomp/include
     ${CMAKE_SOURCE_DIR}/lib/concurrentqueue
     ${CMAKE_SOURCE_DIR}/lib/SlotMap
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/hlslpp/include
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/inc
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/rhi
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/render
     ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+if (NOT PSR_RENDERER_GDI)
+    target_include_directories(PokemonStadiumRecomp PRIVATE
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/hlslpp/include
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/inc
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/rhi
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/render
+    )
+endif()
 
 target_compile_options(PokemonStadiumRecomp PRIVATE
     -fno-strict-aliasing
@@ -239,11 +263,18 @@ if (WIN32)
     target_include_directories(PokemonStadiumRecomp PRIVATE ${sdl2_SOURCE_DIR}/include)
     target_link_directories(PokemonStadiumRecomp PRIVATE ${sdl2_SOURCE_DIR}/lib/x64)
 
+    if (NOT PSR_RENDERER_GDI)
+        add_custom_command(TARGET PokemonStadiumRecomp POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/bin/x64/dxil.dll"
+                "${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/bin/x64/dxcompiler.dll"
+                $<TARGET_FILE_DIR:PokemonStadiumRecomp>)
+        target_link_libraries(PokemonStadiumRecomp PRIVATE opengl32)
+    endif()
+
     add_custom_command(TARGET PokemonStadiumRecomp POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${sdl2_SOURCE_DIR}/lib/x64/SDL2.dll"
-            "${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/bin/x64/dxil.dll"
-            "${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/dxc/bin/x64/dxcompiler.dll"
             $<TARGET_FILE_DIR:PokemonStadiumRecomp>
     )
 
@@ -251,16 +282,18 @@ if (WIN32)
     # the entry point (SDL.h does not redirect it to SDL_main). opengl32 backs the
     # launcher's GL window (imgui_impl_opengl3 + launcher_gl.c). comdlg32/ole32
     # also back tinyfiledialogs' native file pickers.
-    target_link_libraries(PokemonStadiumRecomp PRIVATE SDL2 opengl32 Winmm.lib dbghelp.lib comdlg32.lib ole32.lib avrt.lib)
+    target_link_libraries(PokemonStadiumRecomp PRIVATE SDL2 gdi32.lib user32.lib Winmm.lib dbghelp.lib comdlg32.lib ole32.lib avrt.lib)
 endif()
 
 target_link_libraries(PokemonStadiumRecomp PRIVATE
     RecompiledFuncs
     librecomp
     ultramodern
-    rt64
     ares_bridge
 )
+if (NOT PSR_RENDERER_GDI)
+    target_link_libraries(PokemonStadiumRecomp PRIVATE rt64)
+endif()
 
 # Force-include all of ares_bridge.lib so the static initializer that
 # installs the RSP per-instruction hook (HookInstaller in
@@ -294,29 +327,31 @@ target_include_directories(PokemonStadiumRecomp PRIVATE
     ${N64MODERN_RUNTIME_ROOT}/N64Recomp/ares-bridge/include
 )
 
-# ---- Shared recomp-ui pre-boot launcher (Dear ImGui) -----------------------
-# Adds the launcher sources (ImGui + tinyfiledialogs + launcher core), include
-# dirs, and the RECOMP_LAUNCHER / SDL_MAIN_HANDLED defines to the runner, and
-# stages the launcher's assets (fonts/img) next to the exe. See
-# recomp-ui/recomp_ui.cmake.
-# PSR links rt64 statically, and rt64 already compiles Dear ImGui (its debug
-# inspector). Two ImGui copies in one binary collide at link, so tell recomp-ui
-# to use rt64's ImGui instead of bundling its own: it compiles only its launcher
-# UI against rt64's ImGui headers and links rt64's already-built ImGui core +
-# SDL2 backend. rt64 ships but does NOT compile the OpenGL3 backend (it renders
-# via Vulkan/D3D12), and recomp-ui's pre-boot window is OpenGL — so we compile
-# that one backend here, against rt64's (1.90.x) ImGui, matching its core.
-set(RECOMP_UI_HOST_IMGUI ON)
-set(RECOMP_UI_HOST_IMGUI_INCLUDE
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui/backends)
-include(${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake)
-recomp_target_launcher_ui(PokemonStadiumRecomp)
-target_sources(PokemonStadiumRecomp PRIVATE
-    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui/backends/imgui_impl_opengl3.cpp)
-# recomp_target_launcher_ui() pins the target to C++17 (for ImGui); PSR's runner
-# needs C++20 (main.cpp), and ImGui compiles cleanly under 20, so restore it.
-set_target_properties(PokemonStadiumRecomp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if (NOT PSR_RENDERER_GDI)
+    # ---- Shared recomp-ui pre-boot launcher (Dear ImGui) -----------------------
+    # Adds the launcher sources (ImGui + tinyfiledialogs + launcher core), include
+    # dirs, and the RECOMP_LAUNCHER / SDL_MAIN_HANDLED defines to the runner, and
+    # stages the launcher's assets (fonts/img) next to the exe. See
+    # recomp-ui/recomp_ui.cmake.
+    # PSR links rt64 statically, and rt64 already compiles Dear ImGui (its debug
+    # inspector). Two ImGui copies in one binary collide at link, so tell recomp-ui
+    # to use rt64's ImGui instead of bundling its own: it compiles only its launcher
+    # UI against rt64's ImGui headers and links rt64's already-built ImGui core +
+    # SDL2 backend. rt64 ships but does NOT compile the OpenGL3 backend (it renders
+    # via Vulkan/D3D12), and recomp-ui's pre-boot window is OpenGL — so we compile
+    # that one backend here, against rt64's (1.90.x) ImGui, matching its core.
+    set(RECOMP_UI_HOST_IMGUI ON)
+    set(RECOMP_UI_HOST_IMGUI_INCLUDE
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui/backends)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake)
+    recomp_target_launcher_ui(PokemonStadiumRecomp)
+    target_sources(PokemonStadiumRecomp PRIVATE
+        ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui/backends/imgui_impl_opengl3.cpp)
+    # recomp_target_launcher_ui() pins the target to C++17 (for ImGui); PSR's runner
+    # needs C++20 (main.cpp), and ImGui compiles cleanly under 20, so restore it.
+    set_target_properties(PokemonStadiumRecomp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+endif()
 
 # ---- UI assets (fonts, etc.) next to the executable ------------------------
 add_custom_command(TARGET PokemonStadiumRecomp POST_BUILD
