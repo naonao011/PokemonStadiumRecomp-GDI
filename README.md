@@ -11,6 +11,9 @@ A fork of [mstan/PokemonStadiumRecomp](https://github.com/mstan/PokemonStadiumRe
 GPU renderer with a CPU software renderer presented through Windows GDI
 (`StretchDIBits`)**. No Direct3D, Vulkan or OpenGL is required.
 
+This may allow
+it to run on older PCs without Direct3D or Vulkan.
+
 > **Status: experimental.** The renderer was checked with synthetic display lists
 > and the project was built on Windows, but gameplay has had very little testing.
 > A freeze during battles has been reported and is under investigation. Expect
